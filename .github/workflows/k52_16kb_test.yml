@@ -1,0 +1,53 @@
+name: GAMMON AI K5.2 16KB ARM64 Runtime Verification
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/k52_16kb_test.yml'
+
+jobs:
+  run-k52-16kb:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack K5.2 REV01 Kit
+        run: |
+          mkdir -p rev01_kit
+          unzip -q GAMMON_AI_V0.11.0_PHASE_K5.2_RUNTIME_KIT_REVISION_01.zip -d rev01_kit
+          chmod +x rev01_kit/scripts/bash/rev01_run_all.sh rev01_kit/scripts/android/rev01_device_probe_and_run.sh
+
+      - name: Install Android 15 16KB ARM64 System Image
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platform-tools" "emulator" "system-images;android-35;google_apis_ps16k;arm64-v8a"
+          echo "no" | avdmanager create avd -n k52_16kb_arm64 -k "system-images;android-35;google_apis_ps16k;arm64-v8a" --force
+
+      - name: Boot 16KB ARM64 Emulator and Run REV01 Suite
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          nohup emulator -avd k52_16kb_arm64 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot-save > emulator_boot.log 2>&1 &
+          adb wait-for-device
+          for i in $(seq 1 120); do
+            BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            if [ "$BOOT" = "1" ]; then
+              echo "Emulator booted!"
+              break
+            fi
+            sleep 3
+          done
+          sleep 5
+          bash rev01_kit/scripts/bash/rev01_run_all.sh
+
+      - name: Upload K5.2 16KB Live Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k52-rev01-16kb-live-results
+          path: |
+            rev01_kit/rev01_live_results
+            emulator_boot.log
