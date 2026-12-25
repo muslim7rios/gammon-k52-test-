@@ -21,7 +21,6 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          ls -la /dev/kvm
 
       - name: Unpack K5.2 REV01 Kit
         run: |
@@ -36,42 +35,55 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager --install "platform-tools" "emulator" "system-images;android-35;google_apis_ps16k;x86_64"
           echo "no" | avdmanager create avd -n k52_16kb -k "system-images;android-35;google_apis_ps16k;x86_64" -d "pixel_6" --force
-          ls -la "$ANDROID_AVD_HOME"
-          emulator -list-avds
 
-      - name: Boot 16KB Emulator and Run REV01 + App Verification
+      - name: Boot 16KB Emulator and Run Full Verification
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           nohup emulator -avd k52_16kb -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot-save > emulator_boot.log 2>&1 &
           EMU_PID=$!
           for i in $(seq 1 90); do
             if ! kill -0 $EMU_PID 2>/dev/null; then
-              echo "ERROR: Emulator exited early!"
               cat emulator_boot.log
               exit 1
             fi
             BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-            if [ "$BOOT" = "1" ]; then
-              echo "16KB Emulator booted successfully!"
-              break
-            fi
+            if [ "$BOOT" = "1" ]; then break; fi
             sleep 3
           done
           sleep 5
 
-          echo "=== LIVE 16KB KERNEL CHECK ==="
-          adb shell "getconf PAGE_SIZE; getprop ro.build.version.release; getprop ro.build.version.sdk; getprop ro.product.cpu.abi; getprop ro.product.cpu.abilist; uname -a"
-
           bash rev01_kit/scripts/bash/rev01_run_all.sh || true
 
-          echo "=== LAUNCH K5.1 DEBUG APK ON 16KB ANDROID 15 ==="
+          OUT="rev01_kit/rev01_live_results/app_16kb_logs"
+          mkdir -p "$OUT"
+
+          # Enable CheckJNI on userdebug emulator for app verification
+          adb shell setprop debug.checkjni 1 || true
+          adb shell getprop debug.checkjni > "$OUT/checkjni_prop.txt" 2>&1 || true
+
+          # Launch K5.1 Debug APK (arm64-v8a on genuine 16KB Android 15 kernel)
           adb logcat -c
-          adb shell am start -n com.gammon.k51.verification/.MainActivity || true
-          sleep 15
-          mkdir -p rev01_kit/rev01_live_results/app_16kb_logs
-          adb shell "run-as com.gammon.k51.verification cat files/K51_APP_PRIVATE_FIFO_AND_CHECKJNI_REPORT.txt" > rev01_kit/rev01_live_results/app_16kb_logs/K51_16KB_APP_REPORT.txt 2>&1 || true
-          adb logcat -d -v time -s GAMMON_K51_APP:V AndroidRuntime:E linker:V art:W > rev01_kit/rev01_live_results/app_16kb_logs/K51_16KB_APP_LOGCAT.txt 2>&1 || true
-          cat rev01_kit/rev01_live_results/app_16kb_logs/K51_16KB_APP_REPORT.txt || true
+          adb shell am force-stop com.gammon.k51.verification || true
+          adb shell am start -n com.gammon.k51.verification/.MainActivity > "$OUT/am_start.stdout.txt" 2>&1
+          sleep 12
+
+          # Pull actual report written by MainActivity.java (files/k51_device_report.txt)
+          adb shell "run-as com.gammon.k51.verification cat files/k51_device_report.txt" > "$OUT/K51_16KB_APP_REPORT.txt" 2>&1 || true
+          adb logcat -d -v time -s GAMMON_K51_VERIFY:V AndroidRuntime:E linker:V art:W > "$OUT/K51_16KB_APP_LOGCAT.txt" 2>&1 || true
+          adb shell "dumpsys package com.gammon.k51.verification | grep -E 'primaryCpuAbi|nativeLibraryDir|versionName|flags='" > "$OUT/K51_16KB_PACKAGE_INFO.txt" 2>&1 || true
+
+          APP_PID=$(adb shell pidof com.gammon.k51.verification | tr -d '\r')
+          echo "APP_PID=$APP_PID" > "$OUT/K51_16KB_PROC_MAPS.txt"
+          if [ -n "$APP_PID" ]; then
+            adb shell "su 0 grep -E 'libgammon|ndk_translation' /proc/$APP_PID/maps || grep -E 'libgammon|ndk_translation' /proc/$APP_PID/maps" >> "$OUT/K51_16KB_PROC_MAPS.txt" 2>&1 || true
+          fi
+
+          # Also verify sha256 of extracted native libs inside app nativeLibraryDir
+          NATDIR=$(adb shell "dumpsys package com.gammon.k51.verification | grep nativeLibraryDir= | head -n1 | cut -d= -f2" | tr -d '\r')
+          adb shell "sha256sum $NATDIR/libgammon_v110_jni.so $NATDIR/libgammon_k51_fifo_probe.so" > "$OUT/K51_16KB_APP_NATIVELIB_SHA256.txt" 2>&1 || true
+
+          echo "=== K51_16KB_APP_REPORT.txt ==="
+          cat "$OUT/K51_16KB_APP_REPORT.txt" || true
 
       - name: Upload K5.2 16KB Live Results
         if: always()
