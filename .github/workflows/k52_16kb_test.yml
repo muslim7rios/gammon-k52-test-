@@ -10,6 +10,8 @@ jobs:
   run-k52-16kb:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      ANDROID_AVD_HOME: /home/runner/.android/avd
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,12 +29,15 @@ jobs:
           unzip -q GAMMON_AI_V0.11.0_PHASE_K5.2_RUNTIME_KIT_REVISION_01.zip -d rev01_kit
           chmod +x rev01_kit/scripts/bash/rev01_run_all.sh rev01_kit/scripts/android/rev01_device_probe_and_run.sh
 
-      - name: Install Android 15 16KB System Image
+      - name: Install Android 15 16KB System Image and Create AVD
         run: |
+          mkdir -p "$ANDROID_AVD_HOME"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager --install "platform-tools" "emulator" "system-images;android-35;google_apis_ps16k;x86_64"
-          echo "no" | avdmanager create avd -n k52_16kb -k "system-images;android-35;google_apis_ps16k;x86_64" --force
+          echo "no" | avdmanager create avd -n k52_16kb -k "system-images;android-35;google_apis_ps16k;x86_64" -d "pixel_6" --force
+          ls -la "$ANDROID_AVD_HOME"
+          emulator -list-avds
 
       - name: Boot 16KB Emulator and Run REV01 + App Verification
         run: |
